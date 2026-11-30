@@ -290,8 +290,19 @@ def _approval_item(rows: list[dict[str, Any]], today: date) -> dict[str, str] | 
         "line": line,
         "kind": "approval",
         "source_ids": sources,
+        "source_titles": {row_source(row): _role_title(row) for row in group if row_source(row)},
         "title": line,
     }
+
+
+def _role_title(row: dict[str, Any]) -> str:
+    payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+    if not payload:
+        from briefing import _stored_payload
+
+        payload = _stored_payload(row)
+    title = str(payload.get("title") or row.get("title") or "Role").strip()
+    return title or "Role"
 
 
 def _approval_label(kind: str, rows: list[dict[str, Any]]) -> str:

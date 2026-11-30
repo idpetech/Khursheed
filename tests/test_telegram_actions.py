@@ -165,6 +165,40 @@ class TelegramActionTests(unittest.TestCase):
         self.assertNotIn("Temu", text)
         self.assertNotIn("Nothing is waiting", text)
 
+    def test_details_names_each_role_and_keep_saves_one(self):
+        from desk_work import list_pursuits
+        from priority_inbox import emit_priority_action
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "roles.db")
+            DatabaseMigrations(db_path).run_all_migrations(verbose=False)
+            for company, key in (("Northwind", "role-north"), ("Oak", "role-oak")):
+                emit_priority_action(
+                    kind="role_candidate",
+                    title=f"Fractional CTO — {company}",
+                    description="One employer is hiring.",
+                    payload={"title": f"Fractional CTO — {company}", "url": f"https://{company.lower()}.example/job"},
+                    priority=1,
+                    source_key=key,
+                    db_path=db_path,
+                )
+            listed = handle_text(db_path, "/list", user_id=OWNER, allow_user=OWNER, now=NOW)["text"]
+            group_id = listed.split()[0]
+            details = handle_text(db_path, f"/details {group_id}", user_id=OWNER, allow_user=OWNER, now=NOW)["text"]
+            self.assertIn("Northwind", details)
+            self.assertIn("Oak", details)
+            self.assertIn("/keep", details)
+            role_line = next(line for line in details.splitlines() if "Northwind" in line)
+            role_id = role_line.split()[0]
+            kept = handle_text(db_path, f"/keep {role_id}", user_id=OWNER, allow_user=OWNER, now=NOW)
+            self.assertIn("Kept", kept["text"])
+            self.assertEqual(list_pursuits(db_path)[0]["title"], "Fractional CTO — Northwind")
+            waiting = handle_text(db_path, "/list", user_id=OWNER, allow_user=OWNER, now=NOW)["text"]
+            self.assertIn(group_id, waiting)
+            oak_line = next(line for line in details.splitlines() if "Oak" in line)
+            handle_text(db_path, f"/skip {oak_line.split()[0]}", user_id=OWNER, allow_user=OWNER, now=NOW)
+            self.assertEqual(len(list_pursuits(db_path)), 1)
+
 
 def result_buttons(card: dict) -> str:
     return card_payload(card)["reply_markup"]["inline_keyboard"][1][0]["text"]

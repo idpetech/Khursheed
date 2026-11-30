@@ -29,7 +29,7 @@ Every handler is idempotent. A second tap on a completed item changes nothing an
 
 email/task card: Done, Snooze 1d, Snooze 1w, Skip, Details, Add note
 
-A grouped approval card uses Skip all in place of Skip.
+A grouped approval card uses Skip all in place of Skip. `/details <id>` names each role with its own id. `/keep <id>` keeps that role. `/skip <id>` drops that role. `/skip` on the group id drops every role still waiting.
 
 content card: Approve, Revise, Reject, Preview
 

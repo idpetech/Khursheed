@@ -57,6 +57,7 @@ _ACTIONS = {
     "snooze1d",
     "snooze1w",
     "skip",
+    "keep",
     "details",
     "note",
     "approve",
@@ -145,9 +146,10 @@ def sync_cards(
         kind = str(entry.get("kind") or "email")
         title = str(entry.get("title") or entry.get("line") or "Item")
         if kind == "approval" and len(sources) > 1:
+            names = entry.get("source_titles") or {}
             card = ensure_item(db_path, "approval", "group:" + ",".join(sources), title, moment)
             for source in sources:
-                ensure_item(db_path, "approval", source, title, moment)
+                ensure_item(db_path, "approval", source, str(names.get(source) or title), moment)
             cards.append(card)
             continue
         source = sources[0] if sources else title[:40]
@@ -214,9 +216,19 @@ def handle_callback(
             return _inspect(conn, item, action, user_id, moment)
         if action in {"note", "revise"}:
             return _prompt(conn, item, action, user_id, moment)
+        if action == "keep" and str(item["source_id"]).startswith("group:"):
+            body = f"Send /details {item['id']} and then /keep a role id."
+            return {"accepted": True, "answer": body, "text": body, "edit": None, "changed": False}
+        if action == "keep" and item["kind"] != "approval":
+            body = "Use /done for that item."
+            return {"accepted": False, "answer": body, "text": body, "edit": None, "changed": False}
         if item["status"] in _TERMINAL:
             return {"accepted": True, "answer": "Already done", "edit": None, "changed": False}
-        return _apply(conn, item, action, user_id, moment, "")
+        result = _apply(conn, item, action, user_id, moment, "")
+        desk = result.pop("desk", [])
+    for source_id, keep in desk:
+        _decide_role(db_path, source_id, keep)
+    return result
 
 
 def handle_text(
@@ -396,7 +408,14 @@ def ensure_item(
             (source_id,),
         ).fetchone()
         if row is not None:
-            return _row_item(row)
+            current = _row_item(row)
+            if title and current["title"] != title:
+                conn.execute(
+                    "UPDATE items SET title = ?, updated_at = ? WHERE id = ?",
+                    (title, stamp, current["id"]),
+                )
+                current["title"] = title
+            return current
         item_id = _new_id(conn)
         conn.execute(
             """
@@ -437,13 +456,19 @@ def _command(db_path: str | Path, text: str, user_id: str, now: datetime) -> dic
         }[which]
         body = "\n".join(lines) if lines else empty
         return {"accepted": True, "answer": body, "text": body, "edit": None}
-    if command not in {"/done", "/snooze", "/approve", "/feedback", "/undo"}:
+    if command not in {"/done", "/skip", "/keep", "/details", "/snooze", "/approve", "/feedback", "/undo"}:
         return None
     if len(parts) < 2:
         return {"accepted": False, "answer": f"Usage: {command} <id>", "text": f"Usage: {command} <id>", "edit": None}
     item_id = parts[1]
     if command == "/done":
         return handle_callback(db_path, f"done:{item_id}", user_id=user_id, allow_user=user_id, now=now)
+    if command == "/skip":
+        return handle_callback(db_path, f"skip:{item_id}", user_id=user_id, allow_user=user_id, now=now)
+    if command == "/keep":
+        return handle_callback(db_path, f"keep:{item_id}", user_id=user_id, allow_user=user_id, now=now)
+    if command == "/details":
+        return handle_callback(db_path, f"details:{item_id}", user_id=user_id, allow_user=user_id, now=now)
     if command == "/undo":
         return handle_callback(db_path, f"undo:{item_id}", user_id=user_id, allow_user=user_id, now=now)
     if command == "/approve":
@@ -504,12 +529,22 @@ def _apply(
 ) -> dict[str, Any]:
     status, snooze = _next_status(item, action, now)
     _set_status(conn, item["id"], status, snooze, now)
-    if action == "skip" and str(item["source_id"]).startswith("group:"):
-        for source in _expand_source(item["source_id"]):
+    source = str(item["source_id"])
+    desk: list[tuple[str, bool]] = []
+    if action == "skip" and source.startswith("group:"):
+        for member in _expand_source(source):
+            row = conn.execute("SELECT status FROM items WHERE source_id = ?", (member,)).fetchone()
+            if row is not None and row[0] in _TERMINAL and row[0] != "skipped":
+                continue
             conn.execute(
                 "UPDATE items SET status = 'skipped', updated_at = ? WHERE source_id = ?",
-                (_iso(now), source),
+                (_iso(now), member),
             )
+            desk.append((member, False))
+        _settle_group(conn, source, now)
+    elif action in {"keep", "skip"} and item["kind"] == "approval" and not source.startswith("group:"):
+        desk.append((source, action == "keep"))
+        _settle_group(conn, source, now)
     _log(conn, item["id"], action, note, user_id, now)
     label = _outcome(action, now)
     text = f"{label}\n{item['title']}"
@@ -519,6 +554,7 @@ def _apply(
         "text": text,
         "edit": {"text": text, "buttons": _buttons(item, undo=True)},
         "changed": True,
+        "desk": desk,
     }
 
 
@@ -556,7 +592,55 @@ def _inspect(conn: sqlite3.Connection, item: dict[str, Any], action: str, user_i
         ).fetchone()
         body = "" if row is None else str(row[0])
         return {"accepted": True, "answer": body or item["title"], "edit": None, "changed": False}
-    return {"accepted": True, "answer": f"{item['status']}: {item['title']}", "edit": None, "changed": False}
+    body = _details_text(conn, item)
+    short = "Roles listed." if str(item["source_id"]).startswith("group:") else body[:180]
+    return {"accepted": True, "answer": short, "text": body, "edit": None, "changed": False}
+
+
+def _details_text(conn: sqlite3.Connection, item: dict[str, Any]) -> str:
+    source = str(item["source_id"])
+    if source.startswith("group:"):
+        lines = [item["title"], "", "Keep or skip one role:"]
+        for member in _expand_source(source):
+            row = conn.execute(
+                "SELECT id, status, title FROM items WHERE source_id = ?",
+                (member,),
+            ).fetchone()
+            if row is None:
+                continue
+            lines.append(f"{row[0]} {row[1]} {row[2]}")
+        lines.extend(["", "Send /keep <id> or /skip <id>."])
+        return "\n".join(lines)
+    if item["kind"] == "approval":
+        return f"{item['status']}: {item['title']}\n\nSend /keep {item['id']} or /skip {item['id']}."
+    return f"{item['status']}: {item['title']}"
+
+
+def _decide_role(db_path: str | Path, source_id: str, keep: bool) -> None:
+    """Record the desk decision. A missing pending row still leaves the card updated."""
+    try:
+        from desk_work import choose_role
+
+        choose_role(db_path, source_id, keep)
+    except Exception:
+        logger.warning("Role decision could not be saved on the desk")
+
+
+def _settle_group(conn: sqlite3.Connection, source_id: str, now: datetime) -> None:
+    rows = conn.execute("SELECT id, source_id FROM items WHERE source_id LIKE 'group:%'").fetchall()
+    for group_id, group_source in rows:
+        members = _expand_source(str(group_source))
+        if source_id not in members and source_id != str(group_source):
+            continue
+        statuses = []
+        for member in members:
+            row = conn.execute("SELECT status FROM items WHERE source_id = ?", (member,)).fetchone()
+            if row is not None:
+                statuses.append(str(row[0]))
+        if not statuses or any(status not in _TERMINAL for status in statuses):
+            continue
+        status = "skipped" if all(status == "skipped" for status in statuses) else "done"
+        _set_status(conn, str(group_id), status, "", now)
 
 
 def _prompt(conn: sqlite3.Connection, item: dict[str, Any], action: str, user_id: str, now: datetime) -> dict[str, Any]:
@@ -574,7 +658,7 @@ def _prompt(conn: sqlite3.Connection, item: dict[str, Any], action: str, user_id
 
 
 def _next_status(item: dict[str, Any], action: str, now: datetime) -> tuple[str, str]:
-    if action == "done":
+    if action == "done" or action == "keep":
         return "done", ""
     if action == "skip":
         return "skipped", ""
@@ -592,6 +676,7 @@ def _next_status(item: dict[str, Any], action: str, now: datetime) -> tuple[str,
 def _outcome(action: str, now: datetime) -> str:
     names = {
         "done": "Done",
+        "keep": "Kept",
         "skip": "Skipped",
         "approve": "Approved",
         "reject": "Rejected",
