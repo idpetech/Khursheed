@@ -71,6 +71,14 @@ def generate_executive_summary(
         research_note=research_note if not focus["pause_research"] else "",
         prospect_note=prospect_note if not focus["pause_research"] else "",
     )
+    try:
+        from ctolens_spend import ceo_section
+
+        section = ceo_section(manager)
+    except Exception:
+        section = ""
+    if section:
+        report = report.rstrip() + "\n\n" + section.strip() + "\n"
     notifier.send(report)
     return report
 
@@ -90,6 +98,8 @@ def mobile_update(report: str) -> str:
     focus_body = sections.get("Executive Focus") or sections.get("Today")
     if focus_body:
         parts.extend(_mobile_lines("Today", focus_body, ""))
+    if sections.get("CTOLens"):
+        parts.extend(_mobile_lines("CTOLens", sections.get("CTOLens"), ""))
     if "Pending Bills" in sections:
         parts.extend(_mobile_lines("Bills", sections.get("Pending Bills"), "No bills."))
     if sections.get("Mail scan"):

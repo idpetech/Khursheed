@@ -13,7 +13,7 @@
       "timeout_seconds": 30
     },
     "cto_dashboard": {
-      "base_url": "http://localhost:8502",
+      "base_url": "http://localhost:8520/api/cos",
       "auth_env": "CTO_DASHBOARD_API_KEY",
       "health_path": "/health", 
       "timeout_seconds": 30
