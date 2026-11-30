@@ -22,6 +22,24 @@ def generate_executive_summary(
     now: datetime | None = None,
     lookback_days: int | None = None,
 ) -> str:
+    """Send the owner note. Pending work is not windowed, so lookback_days is ignored."""
+    _ = lookback_days
+    timestamp = now or datetime.now(timezone.utc)
+    db_path = str(getattr(manager, "_db_path", "khursheed.db"))
+    from action_brief import render_owner_brief_from_db
+
+    focus_day = timestamp.astimezone().date() if timestamp.tzinfo else timestamp.date()
+    report = render_owner_brief_from_db(db_path, focus_day)
+    notifier.send(report)
+    return report
+
+
+def research_brief(
+    manager: Manager,
+    now: datetime | None = None,
+    lookback_days: int | None = None,
+) -> str:
+    """The long research document. It is not what Telegram sends."""
     timestamp = now or datetime.now(timezone.utc)
     db_path = str(getattr(manager, "_db_path", "khursheed.db"))
     if lookback_days is None:
@@ -61,7 +79,7 @@ def generate_executive_summary(
 
     focus_day = timestamp.astimezone().date() if timestamp.tzinfo else timestamp.date()
     focus = morning_focus(db_path, focus_day)
-    report = build_daily_brief(
+    return build_daily_brief(
         db_path,
         runs,
         open_loops,
@@ -71,16 +89,6 @@ def generate_executive_summary(
         research_note=research_note if not focus["pause_research"] else "",
         prospect_note=prospect_note if not focus["pause_research"] else "",
     )
-    try:
-        from ctolens_spend import ceo_section
-
-        section = ceo_section(manager)
-    except Exception:
-        section = ""
-    if section:
-        report = report.rstrip() + "\n\n" + section.strip() + "\n"
-    notifier.send(report)
-    return report
 
 
 def mobile_update(report: str) -> str:

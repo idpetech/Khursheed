@@ -202,12 +202,19 @@ class BriefTests(unittest.TestCase):
             self.assertEqual(emit_open_loop("cto_radar", "cto:https://example.com", "Role A", db_path=db_path), first)
             self.assertEqual(list_open_loops(db_path), [])
 
-    def test_summary_lists_loop_and_three_recommendations(self):
+    def test_owner_brief_names_a_due_bill_and_skips_a_loop_and_a_draft(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = str(Path(tmpdir) / "test.db")
             manager = Manager(db_path=db_path)
             emit_open_loop("cto_radar", "cto:northwind", "Call Northwind", db_path=db_path)
-            _insert_pending(db_path, "bill-1", "new_bill", "Pay the host", priority=2)
+            _insert_pending(
+                db_path,
+                "bill-1",
+                "new_bill",
+                "Pay the host",
+                priority=2,
+                payload={"due_date": "2026-11-19"},
+            )
             _insert_pending(
                 db_path,
                 "draft-1",
@@ -217,16 +224,15 @@ class BriefTests(unittest.TestCase):
                 created_at="2026-10-16T12:00:00+00:00",
             )
             notifier = RecordingNotifier()
-            report = generate_executive_summary(manager, notifier)
-            self.assertIn("Call Northwind", report)
+            report = generate_executive_summary(manager, notifier, now=datetime(2026, 11, 19, 8, 0))
             self.assertIn("Pay the host", report)
-            self.assertNotIn("Handle priority action: Pay the host", report)
+            self.assertIn("due Nov 19", report)
+            self.assertNotIn("Call Northwind", report)
+            self.assertNotIn("Draft: hiring", report)
             self.assertNotIn("Review LinkedIn draft", report)
+            self.assertNotIn("No recommendation is justified", report)
+            self.assertNotIn("## Open Commitments", report)
             self.assertNotIn("## Open Loops", report)
-            commitments = report.split("## Open Commitments", 1)[1].split("\n## ", 1)[0]
-            self.assertIn("None.", commitments)
-            self.assertNotIn("Call Northwind", commitments)
-            self.assertNotIn("Pay the host", commitments)
 
     def test_cleanup_keeps_real_bills(self):
         with tempfile.TemporaryDirectory() as tmpdir:

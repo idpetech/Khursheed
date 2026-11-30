@@ -326,13 +326,14 @@ class SummaryCoverageTests(unittest.TestCase):
         emit_open_loop("cto_radar", "cto:due", "Call Ada", due_at="2026-10-20", db_path=db_path)
         _insert_pending(db_path, "bill-invoice", "new_bill", "Invoice", priority=1)
         _insert_pending(db_path, "alert-1", "alert", "Pager", priority=3)
-        report = generate_executive_summary(manager, RecordingNotifier())
-        self.assertIn("Role", report)
-        self.assertIn("Acme", report)
-        self.assertIn("Invoice", report)
-        self.assertIn("Lead", report)
-        self.assertIn("Call Ada", report)
-        self.assertIn("due 2026-10-20", report)
+        report = generate_executive_summary(manager, RecordingNotifier(), now=datetime(2026, 11, 29, 8, 0))
+        self.assertNotIn("Role", report)
+        self.assertNotIn("Acme", report)
+        self.assertNotIn("Invoice", report)
+        self.assertNotIn("Lead", report)
+        self.assertNotIn("Call Ada", report)
+        self.assertNotIn("No recommendation is justified", report)
+        self.assertLessEqual(len(report.split()), 120)
 
         self.assertIn("No fractional", _format_cto_opportunities([]))
         self.assertIn("Uncategorized", _format_cto_opportunities([{"title": "R", "tags": []}]))
@@ -440,10 +441,14 @@ class SummaryCoverageTests(unittest.TestCase):
         with patch("open_loops.list_open_loops", side_effect=RuntimeError("down")):
             self.assertEqual(_extract_open_loops(db_path), [])
 
-        empty = generate_executive_summary(Manager(db_path=str(Path(tmp.name) / "empty.db")), RecordingNotifier())
-        self.assertIn("## Open Commitments", empty)
-        self.assertIn("None.", empty)
-        self.assertIn("No action is justified", empty)
+        empty = generate_executive_summary(
+            Manager(db_path=str(Path(tmp.name) / "empty.db")),
+            RecordingNotifier(),
+            now=datetime(2026, 11, 29, 8, 0),
+        )
+        self.assertIn("Nothing needs you today", empty)
+        self.assertNotIn("## Open Commitments", empty)
+        self.assertNotIn("No action is justified", empty)
         self.assertNotIn("## Open Loops", empty)
         self.assertNotIn("## Tasks Completed", empty)
 
@@ -671,7 +676,7 @@ class AskCoverageTests(unittest.TestCase):
         manager.register(SifterStub())
         manager.load_tasks = lambda _path: [{"id": "only", "skills": ["sifter"], "payload": {}}]
         with patch("ask.daily_brief_notifier", return_value=RecordingNotifier()):
-            self.assertIn("Executive Brief", ask._handle_query("executive summary", manager))
+            self.assertIn("Brief —", ask._handle_query("executive summary", manager))
         self.assertIn("only", ask._handle_query("todos", manager))
         self.assertIn("Email check", ask._handle_query("check emails", manager))
         self.assertIn("Tasks executed", ask._handle_query("run tasks", manager))

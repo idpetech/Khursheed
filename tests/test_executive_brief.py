@@ -18,6 +18,7 @@ from briefing import render_item
 from desk_work import list_commitments
 from desk_work import morning_focus
 from executive_summary import generate_executive_summary
+from executive_summary import research_brief
 from manager import Manager
 
 
@@ -432,9 +433,8 @@ class BriefRecordTests(unittest.TestCase):
         return db_path
 
     def _report(self, db_path: str, day: date = date(2026, 11, 22)) -> str:
-        return generate_executive_summary(
+        return research_brief(
             Manager(db_path=db_path),
-            _Silent(),
             now=datetime(day.year, day.month, day.day, 8, 0),
         )
 
@@ -844,9 +844,8 @@ class EmailClassTests(unittest.TestCase):
         return db_path
 
     def _report(self, db_path: str) -> str:
-        return generate_executive_summary(
+        return research_brief(
             Manager(db_path=db_path),
-            _Silent(),
             now=datetime(2026, 11, 22, 8, 0),
         )
 
@@ -1098,9 +1097,8 @@ class AgreedRuleTests(unittest.TestCase):
         return db_path
 
     def _report(self, db_path: str) -> str:
-        return generate_executive_summary(
+        return research_brief(
             Manager(db_path=db_path),
-            _Silent(),
             now=datetime(2026, 11, 22, 8, 0),
         )
 

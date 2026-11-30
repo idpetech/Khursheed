@@ -27,7 +27,6 @@ from desk_work import set_pursuit_date
 from desk_work import submit_skill_request
 from executive_summary import _extra_sections
 from executive_summary import generate_executive_summary
-from executive_summary import mobile_update
 from manager import Manager
 from schedule_sync import run_morning_skills
 from skills.calendar_prep import CalendarPrepSkill
@@ -410,20 +409,20 @@ class MorningFocusTests(unittest.TestCase):
             self.assertTrue(waiting["pause_research"])
             self.assertEqual(waiting["role_line"], "Keep or skip the role waiting.")
 
-    def test_the_brief_and_telegram_lead_with_today_and_hide_new_names(self):
+    def test_the_sent_brief_is_the_owner_note_and_hides_a_kept_role(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             db_path = str(Path(tmpdir) / "t.db")
             manager = Manager(db_path=db_path)
             self._keep(db_path)
             report = generate_executive_summary(manager, _Silent(), now=datetime(2026, 11, 19, 8, 0))
-            self.assertTrue(report.splitlines()[2].startswith("## Executive Focus"))
-            self.assertIn("Set a date on a kept role.", report)
-            self.assertIn("Research is waiting", report)
+            self.assertEqual(
+                report.strip(),
+                "Brief — Nov 19, 2026: Nothing needs you today. No bills, approvals, or commitments due.",
+            )
+            self.assertNotIn("Empirical", report)
+            self.assertNotIn("## Executive Focus", report)
             self.assertNotIn("## Top Leads", report)
-            phone = mobile_update(report)
-            self.assertTrue(phone.splitlines()[2].startswith("Today"))
-            self.assertIn("Set a date on a kept role.", phone)
-            self.assertNotIn("Leads", phone)
+            self.assertLessEqual(len(report.split()), 120)
 
     def test_morning_run_skips_search_until_the_role_has_a_date(self):
         with tempfile.TemporaryDirectory() as tmpdir:
