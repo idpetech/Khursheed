@@ -49,6 +49,7 @@ class DatabaseMigrations:
                 (11, "create_bill_suppressions", self._create_bill_suppressions_table),
                 (12, "create_billers", self._create_billers_table),
                 (13, "create_desk_settings", self._create_desk_settings_table),
+                (14, "create_telegram_actions", self._create_telegram_actions_table),
             ]
             
             for version, name, migration_func in migrations:
@@ -530,6 +531,12 @@ class DatabaseMigrations:
             CREATE INDEX IF NOT EXISTS idx_chat_turns_session_created
             ON chat_turns(session_id, created_at)
         """)
+
+    def _create_telegram_actions_table(self, conn: sqlite3.Connection) -> None:
+        """Migration 14: Telegram cards, the action log, and content drafts."""
+        from telegram_actions import apply_schema
+
+        apply_schema(conn)
 
     def _create_desk_settings_table(self, conn: sqlite3.Connection) -> None:
         """Migration 13: Mail window, research queries, and the ICP seed list."""

@@ -1,12 +1,21 @@
 """Inbound Telegram for the live desk.
 
-One daemon thread in the desk process. It starts when TELEGRAM_BOT_TOKEN and
-TELEGRAM_CHAT_ID are both set, including on a laptop. It does not start a
-second process. Missing config leaves the desk running and the thread idle.
+One daemon thread in the desk process. KHURSHEED_TELEGRAM_POLL decides
+whether this process takes the bot:
+
+- 0, false, no, or off never starts the poll.
+- 1, true, yes, or on starts it when TELEGRAM_BOT_TOKEN and
+  TELEGRAM_CHAT_ID are both set.
+- Unset starts it only when RAILWAY_ENVIRONMENT is set.
+
+The laptop default is off, so a local desk does not poll. Railway starts
+the thread as the process comes up, before a browser opens the app. A
+second call does not start another thread or another process. Missing
+config leaves the desk running and the thread idle.
 
 The first start confirms updates already waiting and does not answer them.
 Later text from TELEGRAM_CHAT_ID is answered on the hey-eman session. Every
-other chat is ignored. The bot token is never logged.
+other chat is ignored. The bot token and chat id are never logged.
 """
 
 from __future__ import annotations
@@ -20,6 +29,7 @@ import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from datetime import datetime
 from pathlib import Path
 
 import certifi
@@ -37,24 +47,41 @@ REPLY_LIMIT = 3500
 
 _started = False
 _lock = threading.Lock()
+_POLL_ON = {"1", "true", "yes", "on"}
 
 
 class TelegramPollError(Exception):
     """A poll failure whose message does not include the bot token."""
 
 
+def _poll_enabled() -> bool:
+    """Read KHURSHEED_TELEGRAM_POLL. A blank value follows the Railway default."""
+    raw = os.getenv("KHURSHEED_TELEGRAM_POLL")
+    if raw is None or not raw.strip():
+        return bool(os.getenv("RAILWAY_ENVIRONMENT", "").strip())
+    return raw.strip().lower() in _POLL_ON
+
+
+def _poll_running() -> bool:
+    return any(thread.name == "telegram-inbox" and thread.is_alive() for thread in threading.enumerate())
+
+
 def start_if_configured() -> bool:
-    """Start one poll thread. Later calls, and a missing token, do nothing."""
+    """Start one poll thread. A refused switch, a later call, or a missing token does nothing."""
     global _started
+    if not _poll_enabled():
+        return False
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip()
     if not token or not chat_id:
         return False
     with _lock:
-        if _started:
+        if _started or _poll_running():
+            _started = True
             return False
         _started = True
     threading.Thread(target=_loop, name="telegram-inbox", daemon=True).start()
+    logger.info("Telegram poll started")
     return True
 
 
@@ -118,7 +145,7 @@ def prime_offset(db_path: str | Path, token: str) -> int:
 def fetch_updates(token: str, offset: int | None, timeout: int) -> list:
     body: dict[str, object] = {
         "timeout": timeout,
-        "allowed_updates": ["message"],
+        "allowed_updates": ["message", "callback_query"],
     }
     if offset is not None:
         body["offset"] = offset
@@ -151,14 +178,37 @@ def fetch_updates(token: str, offset: int | None, timeout: int) -> list:
     return result
 
 
-def send_reply(text: str, token: str, chat_id: str) -> None:
+def send_reply(text: str, token: str, chat_id: str, reply_markup: dict | None = None) -> None:
     """One message back to the configured chat. The token is not logged."""
-    url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload = {
         "chat_id": chat_id,
         "text": truncate_reply(text),
         "disable_web_page_preview": True,
     }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    _post(token, "sendMessage", payload)
+
+
+def edit_message(token: str, chat_id: str, message_id: int, text: str, reply_markup: dict | None = None) -> None:
+    """Replace the card in place. The token is not logged."""
+    payload = {
+        "chat_id": chat_id,
+        "message_id": message_id,
+        "text": truncate_reply(text),
+        "disable_web_page_preview": True,
+    }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+    _post(token, "editMessageText", payload)
+
+
+def answer_callback(token: str, callback_id: str, text: str) -> None:
+    _post(token, "answerCallbackQuery", {"callback_query_id": callback_id, "text": (text or "")[:200]})
+
+
+def _post(token: str, method: str, payload: dict) -> None:
+    url = f"https://api.telegram.org/bot{token}/{method}"
     request = urllib.request.Request(
         url,
         data=json.dumps(payload).encode("utf-8"),
@@ -181,7 +231,10 @@ def apply_updates(
     *,
     chat_id: str,
     reply: Callable[[str], str],
-    send: Callable[[str], None],
+    send: Callable[..., None],
+    db_path: str | Path | None = None,
+    now: datetime | None = None,
+    present: Callable[[dict, dict], None] | None = None,
 ) -> int | None:
     """Answer text from one chat. Advance past every update, including ignored ones."""
     allowed = str(chat_id).strip()
@@ -189,6 +242,10 @@ def apply_updates(
         return None
     for update in updates:
         if not isinstance(update, dict):
+            continue
+        callback = update.get("callback_query")
+        if isinstance(callback, dict):
+            _deliver_callback(callback, allowed, db_path, now, send, present)
             continue
         message = update.get("message")
         if not isinstance(message, dict):
@@ -198,6 +255,14 @@ def apply_updates(
             continue
         text = message.get("text")
         if not isinstance(text, str) or not text.strip():
+            continue
+        sender = message.get("from") if isinstance(message.get("from"), dict) else {}
+        user_id = str(sender.get("id") or chat.get("id") or "")
+        reply_to = ""
+        quoted = message.get("reply_to_message")
+        if isinstance(quoted, dict):
+            reply_to = str(quoted.get("text") or "")
+        if db_path and _deliver_text(db_path, text.strip(), user_id, reply_to, now, send):
             continue
         try:
             answer = reply(text.strip())
@@ -211,6 +276,62 @@ def apply_updates(
         except Exception:
             logger.warning("Telegram reply could not be sent")
     return next_offset(updates)
+
+
+def _deliver_text(db_path, text: str, user_id: str, reply_to: str, now, send) -> bool:
+    from telegram_actions import handle_text
+
+    result = handle_text(db_path, text, user_id=user_id, now=now, reply_to=reply_to)
+    if result is None:
+        return False
+    _send_result(send, result)
+    return True
+
+
+def _deliver_callback(callback: dict, allowed_chat: str, db_path, now, send, present) -> None:
+    if not db_path:
+        return
+    message = callback.get("message") if isinstance(callback.get("message"), dict) else {}
+    chat = message.get("chat") if isinstance(message.get("chat"), dict) else {}
+    if str(chat.get("id", "")) != allowed_chat:
+        return
+    sender = callback.get("from") if isinstance(callback.get("from"), dict) else {}
+    from telegram_actions import handle_callback
+
+    result = handle_callback(
+        db_path,
+        str(callback.get("data") or ""),
+        user_id=str(sender.get("id") or ""),
+        now=now,
+    )
+    if present is not None:
+        present(result, callback)
+        return
+    _send_result(send, result)
+
+
+def _send_result(send, result: dict) -> None:
+    body = result.get("text") or ""
+    markup = None
+    outgoing = result.get("send") if isinstance(result.get("send"), dict) else None
+    if outgoing:
+        body = outgoing.get("text") or body
+        markup = outgoing.get("reply_markup")
+    if not body and not result.get("edit"):
+        return
+    try:
+        if body:
+            send(body, markup)
+            return
+        edit = result.get("edit") or {}
+        send(str(edit.get("text") or ""), {"inline_keyboard": edit.get("buttons") or []})
+    except TypeError:
+        if body or (result.get("edit") or {}).get("text"):
+            send(body or result["edit"]["text"])
+    except TelegramPollError as exc:
+        logger.warning("%s", exc)
+    except Exception:
+        logger.warning("Telegram reply could not be sent")
 
 
 def route_text(text: str, manager=None, agent=None) -> str:
@@ -270,11 +391,37 @@ def _loop() -> None:
     while True:
         try:
             updates = fetch_updates(token, offset, LONG_POLL_SECONDS)
+            def present(result: dict, callback: dict) -> None:
+                callback_id = str(callback.get("id") or "")
+                if callback_id:
+                    try:
+                        answer_callback(token, callback_id, str(result.get("answer") or ""))
+                    except TelegramPollError as exc:
+                        logger.warning("%s", exc)
+                edit = result.get("edit") if isinstance(result.get("edit"), dict) else None
+                message = callback.get("message") if isinstance(callback.get("message"), dict) else {}
+                if edit and message.get("message_id"):
+                    chat = message.get("chat") if isinstance(message.get("chat"), dict) else {}
+                    try:
+                        edit_message(
+                            token,
+                            str(chat.get("id") or chat_id),
+                            int(message["message_id"]),
+                            str(edit.get("text") or ""),
+                            {"inline_keyboard": edit.get("buttons") or []},
+                        )
+                    except TelegramPollError as exc:
+                        logger.warning("%s", exc)
+                    return
+                _send_result(lambda text, markup=None: send_reply(text, token, chat_id, markup), result)
+
             nxt = apply_updates(
                 updates,
                 chat_id=chat_id,
                 reply=reply,
-                send=lambda text: send_reply(text, token, chat_id),
+                send=lambda text, markup=None: send_reply(text, token, chat_id, markup),
+                db_path=db_path,
+                present=present,
             )
             if nxt is not None:
                 offset = nxt

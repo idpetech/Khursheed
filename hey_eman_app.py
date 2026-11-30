@@ -1850,8 +1850,9 @@ def _toast_ack() -> None:
 def main() -> None:
     st.set_page_config(page_title="Enaam", layout="wide", initial_sidebar_state="expanded")
     _load_dotenv()
-    # One Telegram thread when the bot is configured, and the local MCP port
-    # only when KHURSHEED_MCP_SERVER=1. Both ignore later Streamlit reruns.
+    # Poll only when KHURSHEED_TELEGRAM_POLL allows it. The Railway process
+    # entry starts that thread before a browser connects. A rerun does not
+    # start another. The local MCP port starts only when KHURSHEED_MCP_SERVER=1.
     start_if_configured()
     start_if_enabled()
     _require_password()

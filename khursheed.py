@@ -17,6 +17,9 @@ def main() -> None:
     tasks = prepare_desk_tasks(manager.load_tasks("tasks.json"), manager._db_path)
     run_morning_skills(manager, tasks)
     generate_executive_summary(manager, daily_brief_notifier())
+    from telegram_actions import send_brief_cards
+
+    send_brief_cards(manager._db_path)
 
 
 if __name__ == "__main__":

@@ -19,4 +19,5 @@ ENV TZ=America/New_York
 
 EXPOSE 8080
 
-CMD ["sh", "-c", "streamlit run hey_eman_app.py --server.address=0.0.0.0 --server.port=${PORT:-8080} --server.headless=true --server.enableCORS=false --server.enableXsrfProtection=true --browser.gatherUsageStats=false"]
+# desk_boot opens the Telegram poll, then Streamlit, in this one process.
+CMD ["python", "desk_boot.py"]

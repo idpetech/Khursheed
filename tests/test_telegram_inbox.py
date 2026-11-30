@@ -2,12 +2,16 @@ import io
 import json
 import logging
 import os
+import sys
 import tempfile
+import threading
 import unittest
 import urllib.error
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import patch
 
+import desk_boot
 from desk_settings import get_setting
 from desk_settings import set_setting
 from telegram_inbox import OFFSET_KEY
@@ -21,6 +25,29 @@ from telegram_inbox import start_if_configured
 from telegram_inbox import truncate_reply
 
 
+@contextmanager
+def telegram_env(**updates):
+    """Set Telegram env for one test and drop any values inherited from the shell."""
+    managed = {
+        "KHURSHEED_TELEGRAM_POLL",
+        "PORT",
+        "RAILWAY_ENVIRONMENT",
+        "TELEGRAM_BOT_TOKEN",
+        "TELEGRAM_CHAT_ID",
+    }
+    with patch.dict(os.environ, updates, clear=False):
+        for key in managed:
+            if key not in updates:
+                os.environ.pop(key, None)
+        yield
+
+
+def _configured(**updates):
+    env = {"TELEGRAM_BOT_TOKEN": "test-token", "TELEGRAM_CHAT_ID": "42"}
+    env.update(updates)
+    return telegram_env(**env)
+
+
 class TelegramInboxTests(unittest.TestCase):
     def setUp(self):
         reset_for_tests()
@@ -29,23 +56,139 @@ class TelegramInboxTests(unittest.TestCase):
         reset_for_tests()
 
     def test_missing_config_does_not_start_a_thread(self):
-        with patch.dict(os.environ, {"TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": ""}, clear=False):
-            with patch("telegram_inbox.threading.Thread") as thread:
+        cases = (
+            {"TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": ""},
+            {"TELEGRAM_BOT_TOKEN": "test-token", "TELEGRAM_CHAT_ID": "", "KHURSHEED_TELEGRAM_POLL": "1"},
+            {
+                "TELEGRAM_BOT_TOKEN": "",
+                "TELEGRAM_CHAT_ID": "42",
+                "KHURSHEED_TELEGRAM_POLL": "1",
+                "RAILWAY_ENVIRONMENT": "production",
+            },
+            {"RAILWAY_ENVIRONMENT": "production", "TELEGRAM_BOT_TOKEN": "", "TELEGRAM_CHAT_ID": ""},
+        )
+        for env in cases:
+            reset_for_tests()
+            with telegram_env(**env), patch("telegram_inbox.threading.Thread") as thread:
                 self.assertFalse(start_if_configured())
-        thread.assert_not_called()
+            thread.assert_not_called()
 
-    def test_configured_poll_starts_one_daemon_thread(self):
-        with patch.dict(
-            os.environ,
-            {"TELEGRAM_BOT_TOKEN": "test-token", "TELEGRAM_CHAT_ID": "42"},
-            clear=False,
-        ):
-            with patch("telegram_inbox.threading.Thread") as thread:
+    def test_laptop_default_does_not_start(self):
+        for updates in ({}, {"KHURSHEED_TELEGRAM_POLL": ""}, {"KHURSHEED_TELEGRAM_POLL": "   "}):
+            reset_for_tests()
+            with _configured(**updates), patch("telegram_inbox.threading.Thread") as thread:
+                self.assertFalse(start_if_configured())
+            thread.assert_not_called()
+
+    def test_explicit_on_starts_one_daemon_thread(self):
+        for value in ("1", "true", "yes", "on", " TRUE "):
+            reset_for_tests()
+            with _configured(KHURSHEED_TELEGRAM_POLL=value), patch("telegram_inbox.threading.Thread") as thread:
                 self.assertTrue(start_if_configured())
                 self.assertFalse(start_if_configured())
-        kwargs = thread.call_args.kwargs
-        self.assertEqual(kwargs.get("name"), "telegram-inbox")
-        self.assertTrue(kwargs.get("daemon"))
+            kwargs = thread.call_args.kwargs
+            self.assertEqual(kwargs.get("name"), "telegram-inbox")
+            self.assertTrue(kwargs.get("daemon"))
+            self.assertEqual(kwargs.get("target").__name__, "_loop")
+            thread.return_value.start.assert_called_once()
+
+    def test_explicit_off_does_not_start_even_on_railway(self):
+        for value in ("0", "false", "no", "off", "OFF", " no ", "maybe"):
+            reset_for_tests()
+            with (
+                _configured(KHURSHEED_TELEGRAM_POLL=value, RAILWAY_ENVIRONMENT="production"),
+                patch("telegram_inbox.threading.Thread") as thread,
+            ):
+                self.assertFalse(start_if_configured())
+            thread.assert_not_called()
+
+    def test_railway_default_starts(self):
+        for poll in (None, "", "   "):
+            reset_for_tests()
+            updates = {"RAILWAY_ENVIRONMENT": "production"}
+            if poll is not None:
+                updates["KHURSHEED_TELEGRAM_POLL"] = poll
+            with _configured(**updates), patch("telegram_inbox.threading.Thread") as thread:
+                self.assertTrue(start_if_configured(), poll)
+                self.assertFalse(start_if_configured())
+            kwargs = thread.call_args.kwargs
+            self.assertEqual(kwargs.get("name"), "telegram-inbox")
+            self.assertTrue(kwargs.get("daemon"))
+            thread.return_value.start.assert_called_once()
+
+    def test_a_running_poll_is_not_started_again(self):
+        started = threading.Event()
+        release = threading.Event()
+
+        def hold():
+            started.set()
+            release.wait(2)
+
+        running = threading.Thread(target=hold, name="telegram-inbox", daemon=True)
+        try:
+            running.start()
+            self.assertTrue(started.wait(1))
+            with _configured(KHURSHEED_TELEGRAM_POLL="1"), patch("telegram_inbox.threading.Thread") as thread:
+                self.assertFalse(start_if_configured())
+            thread.assert_not_called()
+        finally:
+            release.set()
+            running.join(timeout=1)
+
+    def test_start_does_not_log_the_token_or_chat_id(self):
+        logs = io.StringIO()
+        handler = logging.StreamHandler(logs)
+        logger = logging.getLogger("telegram_inbox")
+        previous = logger.level
+        logger.addHandler(handler)
+        logger.setLevel(logging.DEBUG)
+        try:
+            with (
+                _configured(KHURSHEED_TELEGRAM_POLL="1", TELEGRAM_CHAT_ID="chat-secret-99"),
+                patch("telegram_inbox.threading.Thread"),
+            ):
+                self.assertTrue(start_if_configured())
+        finally:
+            logger.removeHandler(handler)
+            logger.setLevel(previous)
+        self.assertNotIn("test-token", logs.getvalue())
+        self.assertNotIn("chat-secret-99", logs.getvalue())
+
+    def test_process_start_arms_the_poll_before_streamlit(self):
+        order = []
+        saved_argv = list(sys.argv)
+
+        def serve():
+            order.append("serve")
+            serve.argv = list(sys.argv)
+
+        try:
+            with (
+                _configured(RAILWAY_ENVIRONMENT="production", PORT="9099"),
+                patch("telegram_inbox.threading.Thread") as thread,
+                patch.object(desk_boot, "streamlit_main", serve),
+            ):
+                thread.return_value.start.side_effect = lambda: order.append("poll")
+                desk_boot.main()
+        finally:
+            sys.argv = saved_argv
+        self.assertEqual(order, ["poll", "serve"])
+        self.assertEqual(
+            serve.argv,
+            [
+                "streamlit",
+                "run",
+                "hey_eman_app.py",
+                "--server.address=0.0.0.0",
+                "--server.port=9099",
+                "--server.headless=true",
+                "--server.enableCORS=false",
+                "--server.enableXsrfProtection=true",
+                "--browser.gatherUsageStats=false",
+            ],
+        )
+        self.assertEqual(thread.call_args.kwargs.get("name"), "telegram-inbox")
+        self.assertTrue(thread.call_args.kwargs.get("daemon"))
         thread.return_value.start.assert_called_once()
 
     def test_only_the_configured_chat_is_answered_and_the_offset_advances(self):

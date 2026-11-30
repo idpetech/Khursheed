@@ -28,9 +28,12 @@ def render_owner_brief(
     rows: list[dict[str, Any]],
     commitments: list[dict[str, Any]],
     today: date,
+    hidden: set[str] | None = None,
 ) -> str:
     """The note that is saved and sent. At most three do/decide lines."""
-    do_today, decide, clear_bits, fyi_count = select_owner_items(rows, commitments, today)
+    do_today, decide, clear_bits, fyi_count = select_owner_items(
+        rows, commitments, today, hidden
+    )
     chosen = (do_today + decide)[:_MAX_ACTION_ITEMS]
     if not chosen:
         return (
@@ -55,14 +58,28 @@ def render_owner_brief_from_db(db_path: str, today: date) -> str:
         commitments = list_commitments(db_path, ("open", "blocked"))
     except Exception:
         commitments = []
-    return render_owner_brief(_pending_rows(db_path), commitments, today)
+    hidden: set[str] = set()
+    try:
+        from telegram_actions import hidden_source_ids
+
+        hidden = hidden_source_ids(db_path, today)
+    except Exception:
+        hidden = set()
+    return render_owner_brief(_pending_rows(db_path), commitments, today, hidden)
+
+
+def row_source(row: dict[str, Any]) -> str:
+    """Stable id shared by a brief line, a card, and the items table."""
+    return str(row.get("action_id") or row.get("source_key") or "").strip()
 
 
 def select_owner_items(
     rows: list[dict[str, Any]],
     commitments: list[dict[str, Any]],
     today: date,
+    hidden: set[str] | None = None,
 ) -> tuple[list[dict[str, str]], list[dict[str, str]], list[str], int]:
+    closed = hidden or set()
     do_today: list[dict[str, str]] = []
     decide: list[dict[str, str]] = []
     approvals: list[dict[str, Any]] = []
@@ -70,6 +87,8 @@ def select_owner_items(
     actionable_bills = 0
 
     for row in rows:
+        if row_source(row) in closed:
+            continue
         kind = str(row.get("action_type") or "")
         if kind in _DRAFT_KINDS:
             continue
@@ -82,7 +101,13 @@ def select_owner_items(
         if _is_bill(row):
             actionable_bills += 1
         bucket = "today" if _needs_today(row, today) else "decide"
-        item = {"bucket": bucket, "line": _mail_line(row, today)}
+        item = {
+            "bucket": bucket,
+            "line": _mail_line(row, today),
+            "kind": "email",
+            "source_ids": [row_source(row)] if row_source(row) else [],
+            "title": _mail_line(row, today),
+        }
         if bucket == "today":
             do_today.append(item)
         else:
@@ -91,18 +116,35 @@ def select_owner_items(
     for commitment in commitments:
         if str(commitment.get("status") or "open") not in {"open", "blocked"}:
             continue
+        source = str(commitment.get("commitment_id") or "").strip()
+        if source in closed:
+            continue
         due = _parse_day(str(commitment.get("due_on") or commitment.get("due_at") or "")[:10])
         if due is None:
             continue
         title = str(commitment.get("title") or "Commitment").strip() or "Commitment"
         if due <= today:
             when = "past due" if due < today else "due"
+            line = f"{title} — {when} {_short_date(due)}."
             do_today.append(
-                {"bucket": "today", "line": f"{title} — {when} {_short_date(due)}."}
+                {
+                    "bucket": "today",
+                    "line": line,
+                    "kind": "task",
+                    "source_ids": [source] if source else [],
+                    "title": line,
+                }
             )
         else:
+            line = f"{title} — due {_short_date(due)}."
             decide.append(
-                {"bucket": "decide", "line": f"{title} — due {_short_date(due)}."}
+                {
+                    "bucket": "decide",
+                    "line": line,
+                    "kind": "task",
+                    "source_ids": [source] if source else [],
+                    "title": line,
+                }
             )
 
     decide = [_approval_item(approvals, today), *decide] if approvals else decide
@@ -112,6 +154,7 @@ def select_owner_items(
         row
         for row in commitments
         if str(row.get("status") or "open") in {"open", "blocked"}
+        and str(row.get("commitment_id") or "").strip() not in closed
         and _parse_day(str(row.get("due_on") or row.get("due_at") or "")[:10]) is not None
     ]
     clear: list[str] = []
@@ -241,7 +284,14 @@ def _approval_item(rows: list[dict[str, Any]], today: date) -> dict[str, str] | 
         f"Review {len(group)} {label} waiting since {since} ({age} days) — "
         f"keep or skip in one batch.{more}"
     )
-    return {"bucket": "decide", "line": line}
+    sources = [row_source(row) for row in group if row_source(row)]
+    return {
+        "bucket": "decide",
+        "line": line,
+        "kind": "approval",
+        "source_ids": sources,
+        "title": line,
+    }
 
 
 def _approval_label(kind: str, rows: list[dict[str, Any]]) -> str:
