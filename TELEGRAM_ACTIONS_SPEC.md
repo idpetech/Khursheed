@@ -47,7 +47,7 @@ Commands, as a fallback:
 - `/snooze <id> 1d`
 - `/approve <id>`
 - `/feedback <id> <text>`
-- `/list`
+- `/list` shows what is still waiting. `/list all` shows every item. `/list done` and `/list skipped` show only that status.
 - `/undo <id>`
 
 A plain reply to a card message also works: `done`, `snooze`, or `skip`.

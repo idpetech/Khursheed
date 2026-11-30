@@ -110,6 +110,28 @@ class TelegramActionTests(unittest.TestCase):
         self.assertEqual(log_count(self.db, card["id"], "done"), 1)
         self.assertEqual(get_item(self.db, card["id"])["status"], "done")
 
+    def test_list_filters_waiting_done_skipped_and_all(self):
+        atlassian = self._atlassian()
+        roles = self._roles()
+        handle_callback(self.db, f"done:{atlassian['id']}", user_id=OWNER, allow_user=OWNER, now=NOW)
+        handle_callback(self.db, f"skip:{roles['id']}", user_id=OWNER, allow_user=OWNER, now=NOW)
+
+        waiting = handle_text(self.db, "/list", user_id=OWNER, allow_user=OWNER, now=NOW)["text"]
+        self.assertNotIn(atlassian["id"], waiting)
+        self.assertNotIn(roles["id"], waiting)
+
+        done = handle_text(self.db, "/list done", user_id=OWNER, allow_user=OWNER, now=NOW)["text"]
+        self.assertIn(f"{atlassian['id']} done ", done)
+        self.assertNotIn(roles["id"], done)
+
+        skipped = handle_text(self.db, "/list skipped", user_id=OWNER, allow_user=OWNER, now=NOW)["text"]
+        self.assertIn(f"{roles['id']} skipped ", skipped)
+        self.assertNotIn(atlassian["id"], skipped)
+
+        everything = handle_text(self.db, "/list all", user_id=OWNER, allow_user=OWNER, now=NOW)["text"]
+        self.assertIn(atlassian["id"], everything)
+        self.assertIn(roles["id"], everything)
+
 
 def result_buttons(card: dict) -> str:
     return card_payload(card)["reply_markup"]["inline_keyboard"][1][0]["text"]

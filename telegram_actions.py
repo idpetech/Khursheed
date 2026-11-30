@@ -234,17 +234,40 @@ def handle_text(
     return None
 
 
-def list_open(db_path: str | Path) -> list[dict[str, Any]]:
+_LIST_FILTERS = {
+    "": ("open", "snoozed", "revision_requested"),
+    "done": ("done",),
+    "skipped": ("skipped",),
+}
+
+
+def list_open(db_path: str | Path, which: str = "") -> list[dict[str, Any]]:
+    """Default is what still needs you. done, skipped, and all narrow or widen that."""
     ensure_schema(db_path)
+    choice = which.strip().lower()
     with _connect(db_path) as conn:
-        rows = conn.execute(
-            """
-            SELECT id, kind, source_id, title, status, snooze_until, created_at, updated_at
-            FROM items
-            WHERE status IN ('open', 'snoozed', 'revision_requested')
-            ORDER BY created_at, id
-            """
-        ).fetchall()
+        if choice == "all":
+            rows = conn.execute(
+                """
+                SELECT id, kind, source_id, title, status, snooze_until, created_at, updated_at
+                FROM items
+                ORDER BY created_at, id
+                """
+            ).fetchall()
+        else:
+            statuses = _LIST_FILTERS.get(choice)
+            if statuses is None:
+                return []
+            marks = ",".join("?" for _ in statuses)
+            rows = conn.execute(
+                f"""
+                SELECT id, kind, source_id, title, status, snooze_until, created_at, updated_at
+                FROM items
+                WHERE status IN ({marks})
+                ORDER BY created_at, id
+                """,
+                statuses,
+            ).fetchall()
     return [_row_item(row) for row in rows]
 
 
@@ -375,8 +398,19 @@ def _command(db_path: str | Path, text: str, user_id: str, now: datetime) -> dic
     parts = text.split(maxsplit=2)
     command = parts[0].split("@", 1)[0].lower()
     if command == "/list":
-        lines = [f"{item['id']} {item['kind']} {item['title']}" for item in list_open(db_path)]
-        body = "\n".join(lines) if lines else "Nothing is waiting."
+        which = parts[1].strip().lower() if len(parts) > 1 else ""
+        if which not in {"", "all", "done", "skipped"}:
+            body = "Use /list, /list all, /list done, or /list skipped."
+            return {"accepted": False, "answer": body, "text": body, "edit": None}
+        items = list_open(db_path, which)
+        lines = [f"{item['id']} {item['status']} {item['kind']} {item['title']}" for item in items]
+        empty = {
+            "": "Nothing is waiting.",
+            "all": "Nothing recorded.",
+            "done": "Nothing is done.",
+            "skipped": "Nothing is skipped.",
+        }[which]
+        body = "\n".join(lines) if lines else empty
         return {"accepted": True, "answer": body, "text": body, "edit": None}
     if command not in {"/done", "/snooze", "/approve", "/feedback", "/undo"}:
         return None
