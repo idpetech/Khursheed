@@ -101,21 +101,44 @@ def hidden_source_ids(db_path: str | Path, today: date) -> set[str]:
     return hidden
 
 
+def refresh_cards(
+    db_path: str | Path,
+    today: date | None = None,
+    now: datetime | None = None,
+    limit: int | None = 3,
+) -> list[dict[str, Any]]:
+    """Create cards for mail that is still waiting. Done and skipped rows stay as they are."""
+    from briefing import _pending_rows
+
+    moment = now or datetime.now(timezone.utc)
+    day = today or moment.date()
+    try:
+        from desk_work import list_commitments
+
+        commitments = list_commitments(db_path, ("open", "blocked"))
+    except Exception:
+        commitments = []
+    return sync_cards(db_path, _pending_rows(db_path), commitments, day, moment, limit)
+
+
 def sync_cards(
     db_path: str | Path,
     rows: list[dict[str, Any]],
     commitments: list[dict[str, Any]],
     today: date,
     now: datetime | None = None,
+    limit: int | None = 3,
 ) -> list[dict[str, Any]]:
-    """One open card per brief line, at most three. The summary itself has no buttons."""
+    """One open card per brief line. The morning send keeps three. /list keeps all of them."""
     from action_brief import select_owner_items
 
     moment = now or datetime.now(timezone.utc)
     do_today, decide, _clear, _fyi = select_owner_items(
         rows, commitments, today, hidden_source_ids(db_path, today)
     )
-    chosen = (do_today + decide)[:3]
+    chosen = do_today + decide
+    if limit is not None:
+        chosen = chosen[:limit]
     cards = []
     for entry in chosen:
         sources = [str(source) for source in entry.get("source_ids") or [] if source]
@@ -234,6 +257,15 @@ def handle_text(
     return None
 
 
+def _without_group_members(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The group card stands for its members. /list does not repeat each title."""
+    covered: set[str] = set()
+    for item in items:
+        if str(item.get("source_id") or "").startswith("group:"):
+            covered.update(_expand_source(str(item["source_id"])))
+    return [item for item in items if item.get("source_id") not in covered]
+
+
 _LIST_FILTERS = {
     "": ("open", "snoozed", "revision_requested"),
     "done": ("done",),
@@ -317,17 +349,9 @@ def send_brief_cards(db_path: str | Path, today: date | None = None) -> int:
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "").strip() or os.getenv("TELEGRAM_USER_ID", "").strip()
     if not token or not chat_id:
         return 0
-    from briefing import _pending_rows
-
     day = today or datetime.now().astimezone().date()
     try:
-        from desk_work import list_commitments
-
-        commitments = list_commitments(db_path, ("open", "blocked"))
-    except Exception:
-        commitments = []
-    try:
-        cards = sync_cards(db_path, _pending_rows(db_path), commitments, day)
+        cards = refresh_cards(db_path, day)
     except Exception:
         logger.warning("Telegram cards could not be built")
         return 0
@@ -402,7 +426,8 @@ def _command(db_path: str | Path, text: str, user_id: str, now: datetime) -> dic
         if which not in {"", "all", "done", "skipped"}:
             body = "Use /list, /list all, /list done, or /list skipped."
             return {"accepted": False, "answer": body, "text": body, "edit": None}
-        items = list_open(db_path, which)
+        refresh_cards(db_path, now=now, limit=None)
+        items = _without_group_members(list_open(db_path, which))
         lines = [f"{item['id']} {item['status']} {item['kind']} {item['title']}" for item in items]
         empty = {
             "": "Nothing is waiting.",

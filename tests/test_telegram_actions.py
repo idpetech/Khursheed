@@ -132,6 +132,39 @@ class TelegramActionTests(unittest.TestCase):
         self.assertIn(atlassian["id"], everything)
         self.assertIn(roles["id"], everything)
 
+    def test_list_creates_a_card_for_a_waiting_email(self):
+        from priority_inbox import emit_priority_action
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db_path = str(Path(tmpdir) / "mail.db")
+            DatabaseMigrations(db_path).run_all_migrations(verbose=False)
+            emit_priority_action(
+                kind="renewal_notice",
+                title="Your Jira subscription will be deactivated",
+                description="Your Jira subscription will be deactivated",
+                payload={
+                    "from": "Atlassian <noreply@po.atlassian.net>",
+                    "subject": "Your Jira subscription will be deactivated due to inactivity soon",
+                    "vendor": "Atlassian",
+                },
+                priority=2,
+                source_key="jira-warning",
+                db_path=db_path,
+            )
+            emit_priority_action(
+                kind="mail_notice",
+                title="Temu",
+                description="Flash sale",
+                payload={"from": "Temu <deals@temu.example>", "subject": "Flash sale — shop now"},
+                priority=1,
+                source_key="temu-sale",
+                db_path=db_path,
+            )
+            text = handle_text(db_path, "/list", user_id=OWNER, allow_user=OWNER, now=NOW)["text"]
+        self.assertIn("Atlassian", text)
+        self.assertNotIn("Temu", text)
+        self.assertNotIn("Nothing is waiting", text)
+
 
 def result_buttons(card: dict) -> str:
     return card_payload(card)["reply_markup"]["inline_keyboard"][1][0]["text"]
