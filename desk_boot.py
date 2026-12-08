@@ -1,8 +1,8 @@
 """Railway process entry for the live desk.
 
-Opens the Telegram poll when the switch allows it, then runs Streamlit in
-this same process. A browser visit is not required, and this does not spawn
-a second process. The laptop keeps using ``streamlit run hey_eman_app.py``.
+Opens the Telegram poll and the morning watch when Railway is set, then runs
+Streamlit in this same process. A browser visit is not required, and this does
+not spawn a second process. The laptop keeps using ``streamlit run hey_eman_app.py``.
 """
 
 from __future__ import annotations
@@ -12,11 +12,13 @@ import sys
 
 from streamlit.web.cli import main as streamlit_main
 
+from morning_watch import start_if_railway
 from telegram_inbox import start_if_configured
 
 
 def main() -> None:
     start_if_configured()
+    start_if_railway()
     _run_streamlit()
 
 
