@@ -1851,10 +1851,15 @@ def main() -> None:
     st.set_page_config(page_title="Enaam", layout="wide", initial_sidebar_state="expanded")
     _load_dotenv()
     # Poll only when KHURSHEED_TELEGRAM_POLL allows it. The Railway process
-    # entry starts that thread before a browser connects. A rerun does not
-    # start another. The local MCP port starts only when KHURSHEED_MCP_SERVER=1.
+    # entry starts Telegram and morning watch before a browser connects. A
+    # rerun does not start another. Morning watch must arm before the password
+    # gate so the brief is not tied to a logged-in Streamlit session. The local
+    # MCP port starts only when KHURSHEED_MCP_SERVER=1.
     start_if_configured()
     start_if_enabled()
+    from morning_watch import start_if_railway
+
+    start_if_railway()
     _require_password()
 
     _inject_base_css()
@@ -1867,9 +1872,6 @@ def main() -> None:
             pass
 
     prepare_runtime()
-    from morning_watch import start_if_railway
-
-    start_if_railway()
     manager = Manager()
     register_default_skills(manager)
     agent = HeyEmanAgent(manager)

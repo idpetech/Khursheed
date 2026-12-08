@@ -166,6 +166,7 @@ class TelegramInboxTests(unittest.TestCase):
             with (
                 _configured(RAILWAY_ENVIRONMENT="production", PORT="9099"),
                 patch("telegram_inbox.threading.Thread") as thread,
+                patch("desk_boot.start_if_railway", return_value=True) as watch,
                 patch.object(desk_boot, "streamlit_main", serve),
             ):
                 thread.return_value.start.side_effect = lambda: order.append("poll")
@@ -173,6 +174,7 @@ class TelegramInboxTests(unittest.TestCase):
         finally:
             sys.argv = saved_argv
         self.assertEqual(order, ["poll", "serve"])
+        watch.assert_called_once_with()
         self.assertEqual(
             serve.argv,
             [

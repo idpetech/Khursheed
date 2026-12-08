@@ -57,7 +57,7 @@ A page that loads is not that confirmation. The known row is.
 
 ## Morning
 
-The Mac cron that ran every minute has been removed. The Monday weekly summary cron may still be installed. On Railway the image runs Streamlit. A separate `morning_watch.py` loop is not started by the laptop command.
+The Mac cron that ran every minute has been removed. The Monday weekly summary cron may still be installed. On Railway, `desk_boot.py` starts `morning_watch.py` in the same process before Streamlit, so the brief does not wait for a browser login. It fires once in the 30 minutes after `morning_run_time` (default 07:00) in `TZ` (image default America/New_York). Delivery needs `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID`. Config toggle is desk setting `morning_run_enabled`. Do not add a second Railway cron service.
 
 ## Health
 
